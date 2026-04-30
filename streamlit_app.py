@@ -1,56 +1,99 @@
 import streamlit as st
-from openai import OpenAI
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_community.vectorstores import FAISS
+from langchain.chains import RetrievalQA
+from langchain.prompts import PromptTemplate
+import tempfile
+import os
 
-# Show title and description.
-st.title("💬 Chatbot")
-st.write(
-    "This is a simple chatbot that uses OpenAI's GPT-3.5 model to generate responses. "
-    "To use this app, you need to provide an OpenAI API key, which you can get [here](https://platform.openai.com/account/api-keys). "
-    "You can also learn how to build this app step by step by [following our tutorial](https://docs.streamlit.io/develop/tutorials/llms/build-conversational-apps)."
-)
+# --- CONFIGURACIÓN DE PÁGINA ---
+st.set_page_config(page_title="Asistente Pedagógico", layout="wide")
+st.title("🍎 Chatbot Pedagógico RAG")
+st.markdown("Sube un PDF y consulta su contenido. Al finalizar, podré crear una secuencia didáctica para ti.")
 
-# Ask user for their OpenAI API key via `st.text_input`.
-# Alternatively, you can store the API key in `./.streamlit/secrets.toml` and access it
-# via `st.secrets`, see https://docs.streamlit.io/develop/concepts/connections/secrets-management
-openai_api_key = st.text_input("OpenAI API Key", type="password")
-if not openai_api_key:
-    st.info("Please add your OpenAI API key to continue.", icon="🗝️")
-else:
+# --- BARRA LATERAL (Configuración) ---
+with st.sidebar:
+    st.header("Configuración")
+    api_key = st.text_input("Introduce tu OpenAI API Key", type="password")
+    uploaded_file = st.file_uploader("Sube tu material (PDF)", type="pdf")
+    
+    if not api_key:
+        st.warning("⚠️ Por favor, introduce tu API Key para comenzar.")
 
-    # Create an OpenAI client.
-    client = OpenAI(api_key=openai_api_key)
+# --- PROCESAMIENTO DEL PDF ---
+def get_vectorstore(pdf_file, api_key):
+    with tempfile.NamedTemporaryFile(delete=False) as tf:
+        tf.write(pdf_file.getbuffer())
+        file_path = tf.name
+    
+    loader = PyPDFLoader(file_path)
+    docs = loader.load()
+    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+    splits = text_splitter.split_documents(docs)
+    
+    embeddings = OpenAIEmbeddings(openai_api_key=api_key)
+    vectorstore = FAISS.from_documents(splits, embeddings)
+    os.remove(file_path)
+    return vectorstore
 
-    # Create a session state variable to store the chat messages. This ensures that the
-    # messages persist across reruns.
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
+# --- LÓGICA DE ESTADO ---
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
+if "vectorstore" not in st.session_state:
+    st.session_state.vectorstore = None
 
-    # Display the existing chat messages via `st.chat_message`.
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+if uploaded_file and api_key:
+    if st.session_state.vectorstore is None:
+        with st.spinner("Analizando documento..."):
+            st.session_state.vectorstore = get_vectorstore(uploaded_file, api_key)
+            st.success("¡Documento listo!")
 
-    # Create a chat input field to allow the user to enter a message. This will display
-    # automatically at the bottom of the page.
-    if prompt := st.chat_input("What is up?"):
+# --- INTERFAZ DE CHAT ---
+if st.session_state.vectorstore:
+    # Mostrar historial
+    for msg in st.session_state.chat_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
 
-        # Store and display the current prompt.
-        st.session_state.messages.append({"role": "user", "content": prompt})
+    # Entrada de usuario
+    if prompt := st.chat_input("¿Qué dice el texto sobre...?"):
+        st.session_state.chat_history.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
 
-        # Generate a response using the OpenAI API.
-        stream = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=[
-                {"role": m["role"], "content": m["content"]}
-                for m in st.session_state.messages
-            ],
-            stream=True,
+        # 1. Respuesta RAG estricta
+        llm = ChatOpenAI(model_name="gpt-4o", temperature=0, openai_api_key=api_key)
+        
+        template = """Responde basándote únicamente en el siguiente contexto. Si no está en el texto, di que no lo sabes.
+        Contexto: {context}
+        Pregunta: {question}
+        Respuesta:"""
+        
+        qa_chain = RetrievalQA.from_chain_type(
+            llm=llm,
+            chain_type="stuff",
+            retriever=st.session_state.vectorstore.as_retriever(),
+            chain_type_kwargs={"prompt": PromptTemplate.from_template(template)}
         )
-
-        # Stream the response to the chat using `st.write_stream`, then store it in 
-        # session state.
+        
+        raw_response = qa_chain.invoke(prompt)["result"]
+        
+        # 2. Formatear respuesta con invitación
+        full_ai_response = f"{raw_response}\n\n---\n**¿Deseas armar una secuencia didáctica sobre este tema?**"
+        
         with st.chat_message("assistant"):
-            response = st.write_stream(stream)
-        st.session_state.messages.append({"role": "assistant", "content": response})
+            st.markdown(full_ai_response)
+            if st.button("Generar Secuencia Didáctica"):
+                with st.spinner("Diseñando planificación..."):
+                    # Prompt pedagógico
+                    didactic_prompt = f"Basado en este contenido: {raw_response}, crea una secuencia didáctica con Inicio (motivación), Desarrollo (actividades) y Cierre (evaluación)."
+                    secuencia = llm.invoke(didactic_prompt).content
+                    st.markdown("### 📝 Secuencia Didáctica Propuesta")
+                    st.info(secuencia)
+                    st.session_state.chat_history.append({"role": "assistant", "content": secuencia})
+
+        st.session_state.chat_history.append({"role": "assistant", "content": full_ai_response})
+else:
+    st.info("Sube un PDF y configura tu API Key para empezar a chatear.")
