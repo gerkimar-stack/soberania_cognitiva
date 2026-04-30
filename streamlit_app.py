@@ -10,17 +10,18 @@ import os
 
 # --- CONFIGURACIÓN DE PÁGINA ---
 st.set_page_config(page_title="Asistente Pedagógico", layout="wide")
-st.title("🍎 Chatbot Pedagógico RAG")
-st.markdown("Sube un PDF y consulta su contenido. Al finalizar, podré crear una secuencia didáctica para ti.")
+st.title("🍎 Chatbot Pedagógico")
+st.markdown("Sube un PDF y consulta su contenido. Al finalizar, podré crear una secuencia didáctica.")
 
-# --- BARRA LATERAL (Configuración) ---
+# --- BARRA LATERAL (Uso de Secretos de Streamlit) ---
+# Intentamos obtener la clave desde los secretos de Streamlit
+api_key = st.secrets.get("OPENAI_API_KEY")
+
 with st.sidebar:
-    st.header("Configuración")
-    api_key = st.text_input("Introduce tu OpenAI API Key", type="password")
+    st.header("Documentos")
     uploaded_file = st.file_uploader("Sube tu material (PDF)", type="pdf")
-    
     if not api_key:
-        st.warning("⚠️ Por favor, introduce tu API Key para comenzar.")
+        st.error("⚠️ No se encontró la API Key en los Secrets de Streamlit.")
 
 # --- PROCESAMIENTO DEL PDF ---
 def get_vectorstore(pdf_file, api_key):
@@ -52,18 +53,15 @@ if uploaded_file and api_key:
 
 # --- INTERFAZ DE CHAT ---
 if st.session_state.vectorstore:
-    # Mostrar historial
     for msg in st.session_state.chat_history:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
-    # Entrada de usuario
-    if prompt := st.chat_input("¿Qué dice el texto sobre...?"):
+    if prompt := st.chat_input("¿Qué deseas consultar?"):
         st.session_state.chat_history.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
 
-        # 1. Respuesta RAG estricta
         llm = ChatOpenAI(model_name="gpt-4o", temperature=0, openai_api_key=api_key)
         
         template = """Responde basándote únicamente en el siguiente contexto. Si no está en el texto, di que no lo sabes.
@@ -79,21 +77,14 @@ if st.session_state.vectorstore:
         )
         
         raw_response = qa_chain.invoke(prompt)["result"]
-        
-        # 2. Formatear respuesta con invitación
         full_ai_response = f"{raw_response}\n\n---\n**¿Deseas armar una secuencia didáctica sobre este tema?**"
         
         with st.chat_message("assistant"):
             st.markdown(full_ai_response)
             if st.button("Generar Secuencia Didáctica"):
-                with st.spinner("Diseñando planificación..."):
-                    # Prompt pedagógico
-                    didactic_prompt = f"Basado en este contenido: {raw_response}, crea una secuencia didáctica con Inicio (motivación), Desarrollo (actividades) y Cierre (evaluación)."
-                    secuencia = llm.invoke(didactic_prompt).content
-                    st.markdown("### 📝 Secuencia Didáctica Propuesta")
-                    st.info(secuencia)
-                    st.session_state.chat_history.append({"role": "assistant", "content": secuencia})
+                didactic_prompt = f"Basado en este contenido: {raw_response}, crea una secuencia didáctica profesional con Inicio (motivación), Desarrollo (actividades) y Cierre (evaluación)."
+                secuencia = llm.invoke(didactic_prompt).content
+                st.info(secuencia)
+                st.session_state.chat_history.append({"role": "assistant", "content": secuencia})
 
         st.session_state.chat_history.append({"role": "assistant", "content": full_ai_response})
-else:
-    st.info("Sube un PDF y configura tu API Key para empezar a chatear.")
